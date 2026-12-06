@@ -1,3 +1,6 @@
+server:
+  port: ${PAYMENT_SERVER_PORT:8084}
+
 spring:
   application:
     name: payment-service
@@ -37,6 +40,11 @@ spring:
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
 
 asterion:
+  security:
+    jwt:
+      # Must equal the gateway/auth secret. Dev default only; override JWT_SECRET.
+      secret: ${JWT_SECRET:change-me-change-me-change-me-change-me}
+
   payment:
     kafka:
       topic: ${ASTERION_PAYMENT_KAFKA_TOPIC:order.events}

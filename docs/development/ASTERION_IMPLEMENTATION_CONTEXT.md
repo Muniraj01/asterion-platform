@@ -3,13 +3,12 @@
 
 **Document purpose:** Enable any AI coding assistant or engineer to continue development without depending on previous ChatGPT conversations.
 
-**Last updated:** 7 November 2026  
+**Last updated:** 5 December 2026  
 **Repository:** `Muniraj01/asterion-platform`  
 **Local repository:** `C:\opt\data\asterion-platform`  
 **Current working branch:** `feature/manual-risk-review-workflow`  
-**Project stage:** Payment Service — Manual Risk Review Workflow implementation  
-**Document status:** Initial comprehensive handover; verify against the current Git working tree before making changes.
-
+**Project stage:** Manual Risk Review Workflow implemented and verified (branch feature/manual-risk-review-workflow)
+**Document status:** Sections 1–15 describe the pre-implementation plan. **Section 16 is authoritative for the Manual Risk Review Workflow.** Verify against the Git working tree before making changes.
 ---
 
 # 1. Executive summary
@@ -443,7 +442,7 @@ The current ledger scope does not include refunds, fees, settlement or reconcili
 
 # 7. Last known verification baseline
 
-As of 6 November 2026, the full Maven verification completed successfully.
+> Superseded by section 16.5 (463 tests, 5 December 2026). The table below is the 6 November baseline.
 
 Command:
 
@@ -475,7 +474,7 @@ A previous transient GatewayTimeout 504 test failure passed in isolation, and th
 
 **Branch:** `feature/manual-risk-review-workflow`
 
-**Status:** Design and source inspection completed; implementation not yet completed.
+**Status:** Implemented and verified on 5 December 2026. See section 16.
 
 The goal is to transform the existing `RISK_REVIEW` state into a secure and auditable human decision workflow.
 
@@ -1112,7 +1111,7 @@ The following is a proposed roadmap, not a claim that all items are scheduled or
 | Order | Order lifecycle and outbox | Implemented baseline |
 | Payment | Initiation, risk, processing and recovery | Implemented baseline |
 | Ledger | Idempotent successful-payment posting | Implemented baseline |
-| Manual Risk Review | Human approval/rejection and audit workflow | In progress / not implemented |
+| Manual Risk Review | Human approval/rejection and audit workflow | Implemented and verified; delivered via feature/manual-risk-review-workflow |
 | Fraud/Risk Expansion | More advanced risk evaluation | Planned |
 | Bank Integration | External payment/bank integration | Planned |
 | Notifications | Customer/merchant notifications | Planned |
@@ -1146,13 +1145,82 @@ Follow these instructions:
 
 ## Immediate instruction
 
-Continue with:
-
-**Manual Risk Review Workflow — `feature/manual-risk-review-workflow`.**
-
-First verify the repository and inspect the complete relevant implementation surface in one pass. Then provide the full implementation package covering domain, persistence, application, API, security, Gateway, recovery and tests.
+The Manual Risk Review Workflow is implemented and verified (see section 16). Do not re-implement it. Confirm the current branch and recent commits with `git log`, then continue with the next milestone proposed in section 16.7.
 
 Do not ask for individual files in successive iterations.
+
+---
+
+# 16. Manual Risk Review Workflow — implementation record
+
+**Status:** Implemented. Verified by full Maven reactor on 5 December 2026.  
+**Delivered in:** the commit that adds this section (see git log -- docs/development/ASTERION_IMPLEMENTATION_CONTEXT.md)
+**Branch:** `feature/manual-risk-review-workflow`  
+**Migration:** `services/payment-service/src/main/resources/db/migration/V5__add_manual_risk_review.sql`
+
+## 16.1 Behaviour
+
+- `GET /api/v1/admin/payments/review-queue?page=0&size=20` lists payments in `RISK_REVIEW`, oldest first. Page is 0-based, size is 1–100. The response omits `customerId`.
+- `POST /api/v1/admin/payments/{paymentId}/review` takes `{"decision":"APPROVE|REJECT","rationale":"..."}`. The rationale is mandatory, trimmed, and at most 2000 characters.
+- Responses: 200 decided, 400 invalid request, 401 missing/invalid token or non-UUID subject, 403 not ADMIN, 404 unknown payment, 409 payment not awaiting review (includes losing a race).
+- The reviewer ID is the JWT `sub`. Any reviewer field in the body is ignored.
+
+## 16.2 State machine
+
+```text
+RISK_REVIEW --manual APPROVE--> RISK_APPROVED --recovery claim--> PROCESSING --> processor
+RISK_REVIEW --manual REJECT---> RISK_REJECTED  (+ PaymentFailedEvent in outbox, same transaction)
+```
+
+`RISK_APPROVED` is a durable intermediate state. The existing recovery scheduler claims it. The HTTP controller never calls the processor.
+
+## 16.3 Key decisions
+
+- **Automated vs. manual decision:** automated `risk_decision`, `risk_reason_code` and `risk_assessed_at` are never modified. The manual decision is stored in `payments.manual_review_decision` and `manual_reviewed_at`, with the detailed audit in `payment_manual_reviews`.
+- **V4 constraint replaced:** `chk_payments_risk_status_consistency` now allows `RISK_REJECTED` with `risk_decision = REVIEW` only when `manual_review_decision = REJECT`. `RISK_APPROVED` requires REVIEW plus manual APPROVE. The check is wrapped in `COALESCE(..., FALSE)` so a NULL result fails instead of passing.
+- **Audit table:** `payment_manual_reviews` has `UNIQUE(payment_id)`, a foreign key, a non-blank rationale check, and a trigger that blocks UPDATE and DELETE.
+- **Concurrency:** native `UPDATE ... WHERE status='RISK_REVIEW' AND manual_review_decision IS NULL`. The audit insert and outbox insert share the transaction, so a loser writes nothing.
+- **Attempt budget:** manual approval resets `attempt_count` to 0, because the processor has not been called yet.
+- **Idempotency key:** unchanged, `payment.paymentId().toString()`. A recovered manually approved payment skips risk assessment and goes straight to the processor.
+- **Security:** Payment Service validates the JWT itself (HS256, `asterion.security.jwt.secret`, `roles` claim with `ROLE_` prefix) and requires `ROLE_ADMIN`, by URL rule and `@PreAuthorize`. This is the first service to do so. Order and Merchant trust gateway-injected headers.
+- **Gateway:** route `payment-admin-service` is declared before `auth-admin-service`, otherwise `/api/v1/admin/**` is captured by Auth. Payment Service listens on port 8084 (`PAYMENT_SERVER_PORT`).
+- **Events:** manual rejection reuses `PaymentFailedEvent` through the existing outbox. Approval publishes nothing until the processor succeeds. No event contract changed.
+
+## 16.4 Files
+
+28 new files (22 production, 6 test classes) and 9 modified files: Payment `pom.xml`, Payment `application.yml`, `PaymentStatus`, `Payment`, `ProcessPaymentService`, `PaymentApplicationConfiguration`, `PaymentJpaEntity`, `SpringDataPaymentJpaRepository`, and the gateway `application.yml`. No existing test was changed.
+
+## 16.5 Verification (5 December 2026)
+
+Command: `mvn clean verify -fae`. All 9 reactor modules succeeded, total 13:34 min.
+
+| Module | Tests |
+|---|---:|
+| Auth | 49 |
+| Gateway | 35 |
+| Merchant | 170 |
+| Order | 96 |
+| Payment | 97 |
+| Ledger | 16 |
+| **Total** | **463** (0 failures, 0 errors, 0 skipped) |
+
+New test classes: `PaymentManualReviewTest` (16), `ManualReviewServiceTest` (9), `ProcessPaymentServiceManualApprovalTest` (4), `PaymentReviewPersistenceIntegrationTest` (10, PostgreSQL 16 Testcontainers, including 8 concurrent reviewers and outbox-failure rollback), `PaymentReviewControllerSecurityTest` (11, real signed JWTs), `PaymentAdminGatewayTest` (4).
+
+## 16.6 Known limitations and unverified items
+
+- **Not verified:** a live end-to-end run (real Auth login, gateway, Payment Service, database, recovery scheduler). Concurrency was tested with 8 threads in one JVM against PostgreSQL row locks, not with multiple service instances.
+- **Not verified:** downstream consumption of the manual-rejection `payment.failed.v1` event. Only the outbox row was asserted.
+- **JWT secret length:** Auth signs with `Keys.hmacShaKeyFor`, which selects HS256/384/512 by key length. Gateway and Payment decode as HS256, so `JWT_SECRET` must stay between 32 and 47 bytes.
+- **Shared symmetric secret:** any service holding it can mint admin tokens. Asymmetric signing is the long-term fix.
+- **Retried approve:** a retried identical POST after success returns 409, not the original result.
+- **Single decision:** one final decision per payment, no reopen. Only ADMIN can review.
+- **No queue-age alerting.** A held payment waits indefinitely.
+- **Audit immutability** is trigger-enforced; a table owner could still drop it.
+- **Merchant Kafka Testcontainers flake:** `KafkaMerchantEventPublisherFailureIntegrationTest` failed once on 1 December with container exit code 126, then passed alone and in the full run. Cause unconfirmed. The leading candidate is a Testcontainers startup race ([testcontainers-java #11682](https://gh.hhj520.top/testcontainers/testcontainers-java/issues/11682)). Merchant also resolves `org.testcontainers:kafka` at 1.21.3 while the rest is 1.21.4. To be handled on a separate branch.
+
+## 16.7 Next
+
+Proposed: CI pipeline (GitHub Actions running `mvn verify` with Testcontainers), then observability (actuator, review-queue depth and age metrics), then JWT hardening.
 
 ---
 

@@ -25,6 +25,9 @@ public final class Payment {
     private String riskReasonCode;
     private Instant riskAssessedAt;
 
+    private ManualReviewDecision manualReviewDecision;
+    private Instant manualReviewedAt;
+
     private Payment(
             UUID paymentId,
             UUID orderId,
@@ -40,7 +43,9 @@ public final class Payment {
             Instant processingLeaseUntil,
             RiskDecision riskDecision,
             String riskReasonCode,
-            Instant riskAssessedAt) {
+            Instant riskAssessedAt,
+            ManualReviewDecision manualReviewDecision,
+            Instant manualReviewedAt) {
 
         this.paymentId = Objects.requireNonNull(paymentId);
         this.orderId = Objects.requireNonNull(orderId);
@@ -56,22 +61,17 @@ public final class Payment {
         this.riskDecision = riskDecision;
         this.riskReasonCode = riskReasonCode;
         this.riskAssessedAt = riskAssessedAt;
+        this.manualReviewDecision = manualReviewDecision;
+        this.manualReviewedAt = manualReviewedAt;
 
-        if (totalAmount.signum() < 0) {
-            throw new IllegalArgumentException(
-                    "Payment amount must not be negative");
-        }
+        if (totalAmount.signum() < 0)
+            throw new IllegalArgumentException("Payment amount must not be negative");
 
-        if (attemptCount < 0) {
-            throw new IllegalArgumentException(
-                    "Payment attempt count must not be negative");
-        }
+        if (attemptCount < 0)
+            throw new IllegalArgumentException("Payment attempt count must not be negative");
 
-        if (riskDecision == null
-                && (riskReasonCode != null || riskAssessedAt != null)) {
-            throw new IllegalArgumentException(
-                    "Risk metadata requires a risk decision");
-        }
+        if (riskDecision == null && (riskReasonCode != null || riskAssessedAt != null))
+            throw new IllegalArgumentException("Risk metadata requires a risk decision");
 
         if (riskDecision != null
                 && (riskReasonCode == null
@@ -79,6 +79,17 @@ public final class Payment {
                 || riskAssessedAt == null)) {
             throw new IllegalArgumentException(
                     "A risk decision requires a reason and assessment timestamp");
+        }
+
+        if ((manualReviewDecision == null) != (manualReviewedAt == null)) {
+            throw new IllegalArgumentException(
+                    "Manual review decision and timestamp must be set together");
+        }
+
+        if (manualReviewDecision != null
+                && riskDecision != RiskDecision.REVIEW) {
+            throw new IllegalArgumentException(
+                    "A manual review decision requires an automated REVIEW decision");
         }
 
         this.attemptCount = attemptCount;
@@ -104,6 +115,8 @@ public final class Payment {
                 occurredAt,
                 occurredAt,
                 0,
+                null,
+                null,
                 null,
                 null,
                 null,
@@ -192,6 +205,46 @@ public final class Payment {
             String riskReasonCode,
             Instant riskAssessedAt) {
 
+        return rehydrate(
+                paymentId,
+                orderId,
+                merchantId,
+                customerId,
+                sourceEventId,
+                totalAmount,
+                status,
+                createdAt,
+                updatedAt,
+                attemptCount,
+                nextAttemptAt,
+                processingLeaseUntil,
+                riskDecision,
+                riskReasonCode,
+                riskAssessedAt,
+                null,
+                null
+        );
+    }
+
+    public static Payment rehydrate(
+            UUID paymentId,
+            UUID orderId,
+            UUID merchantId,
+            UUID customerId,
+            UUID sourceEventId,
+            BigDecimal totalAmount,
+            PaymentStatus status,
+            Instant createdAt,
+            Instant updatedAt,
+            int attemptCount,
+            Instant nextAttemptAt,
+            Instant processingLeaseUntil,
+            RiskDecision riskDecision,
+            String riskReasonCode,
+            Instant riskAssessedAt,
+            ManualReviewDecision manualReviewDecision,
+            Instant manualReviewedAt) {
+
         return new Payment(
                 paymentId,
                 orderId,
@@ -207,7 +260,9 @@ public final class Payment {
                 processingLeaseUntil,
                 riskDecision,
                 riskReasonCode,
-                riskAssessedAt
+                riskAssessedAt,
+                manualReviewDecision,
+                manualReviewedAt
         );
     }
 
@@ -225,17 +280,13 @@ public final class Payment {
                     "Risk assessment can only be recorded while processing");
         }
 
-        if (riskDecision != null) {
-            throw new IllegalStateException(
-                    "Risk assessment has already been recorded");
-        }
+        if (riskDecision != null)
+            throw new IllegalStateException("Risk assessment has already been recorded");
 
         Objects.requireNonNull(decision, "Risk decision must not be null");
 
-        if (reasonCode == null || reasonCode.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Risk reason code must not be blank");
-        }
+        if (reasonCode == null || reasonCode.isBlank())
+            throw new IllegalArgumentException("Risk reason code must not be blank");
 
         this.riskDecision = decision;
         this.riskReasonCode = reasonCode.trim();
@@ -261,18 +312,50 @@ public final class Payment {
         transitionTo(PaymentStatus.RISK_REVIEW, now);
     }
 
+    /**
+     * Records a human approval. The automated risk decision, reason and
+     * assessment timestamp are left untouched. The processor has not been
+     * called yet, so the attempt budget starts fresh.
+     */
+    public void approveManually(Instant now) {
+        Objects.requireNonNull(now, "now");
+        requireAwaitingManualReview(PaymentStatus.RISK_APPROVED);
+
+        transitionTo(PaymentStatus.RISK_APPROVED, now);
+        this.manualReviewDecision = ManualReviewDecision.APPROVE;
+        this.manualReviewedAt = now;
+        this.attemptCount = 0;
+    }
+
+    /**
+     * Records a human rejection. The automated REVIEW decision is preserved.
+     */
+    public void rejectManually(Instant now) {
+        Objects.requireNonNull(now, "now");
+        requireAwaitingManualReview(PaymentStatus.RISK_REJECTED);
+
+        transitionTo(PaymentStatus.RISK_REJECTED, now);
+        this.manualReviewDecision = ManualReviewDecision.REJECT;
+        this.manualReviewedAt = now;
+    }
+
+    public boolean isManuallyApproved() {
+        return riskDecision == RiskDecision.REVIEW
+                && manualReviewDecision == ManualReviewDecision.APPROVE;
+    }
+
     public void succeed(Instant now) {
-        ensureApprovedOrLegacyUnassessed();
+        ensureProcessable();
         transitionTo(PaymentStatus.SUCCEEDED, now);
     }
 
     public void fail(Instant now) {
-        ensureApprovedOrLegacyUnassessed();
+        ensureProcessable();
         transitionTo(PaymentStatus.FAILED, now);
     }
 
     public void scheduleRetry(Instant retryAt, Instant now) {
-        ensureApprovedOrLegacyUnassessed();
+        ensureProcessable();
 
         if (status != PaymentStatus.PROCESSING) {
             throw new InvalidPaymentStateTransitionException(
@@ -285,8 +368,20 @@ public final class Payment {
         processingLeaseUntil = null;
     }
 
-    private void ensureApprovedOrLegacyUnassessed() {
-        if (riskDecision != null && riskDecision != RiskDecision.APPROVE) {
+    private void requireAwaitingManualReview(PaymentStatus target) {
+        if (status != PaymentStatus.RISK_REVIEW)
+            throw new InvalidPaymentStateTransitionException(status, target);
+
+        if (riskDecision != RiskDecision.REVIEW || manualReviewDecision != null) {
+            throw new IllegalStateException(
+                    "Payment is not awaiting a manual review decision");
+        }
+    }
+
+    private void ensureProcessable() {
+        if (riskDecision != null
+                && riskDecision != RiskDecision.APPROVE
+                && !isManuallyApproved()) {
             throw new IllegalStateException(
                     "Payment cannot be processed after a non-approval risk decision");
         }
@@ -304,7 +399,14 @@ public final class Payment {
                             || targetStatus == PaymentStatus.RISK_REJECTED
                             || targetStatus == PaymentStatus.RISK_REVIEW;
 
-            case SUCCEEDED, FAILED, RISK_REJECTED, RISK_REVIEW -> false;
+            case RISK_REVIEW ->
+                    targetStatus == PaymentStatus.RISK_APPROVED
+                            || targetStatus == PaymentStatus.RISK_REJECTED;
+
+            case RISK_APPROVED ->
+                    targetStatus == PaymentStatus.PROCESSING;
+
+            case SUCCEEDED, FAILED, RISK_REJECTED -> false;
         };
 
         if (!valid) {
@@ -376,5 +478,13 @@ public final class Payment {
 
     public Instant riskAssessedAt() {
         return riskAssessedAt;
+    }
+
+    public ManualReviewDecision manualReviewDecision() {
+        return manualReviewDecision;
+    }
+
+    public Instant manualReviewedAt() {
+        return manualReviewedAt;
     }
 }

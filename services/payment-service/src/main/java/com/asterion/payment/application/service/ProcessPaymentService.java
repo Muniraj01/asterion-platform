@@ -112,6 +112,13 @@ public class ProcessPaymentService implements ProcessPaymentUseCase {
      * Existing decisions are reused across processing retries.
      */
     private boolean applyRiskDecision(Payment payment) {
+        if (payment.isManuallyApproved()) {
+            // A reviewer already approved this payment. Never re-run the automated
+            // assessment or re-apply its REVIEW hold; resume at the processor.
+            log.info("Resuming manually approved payment. paymentId={}, orderId={}",
+                    payment.paymentId(), payment.orderId());
+            return true;
+        }
         if (payment.riskDecision() == null) {
             RiskAssessmentResult assessment = riskAssessmentPort.assess(payment);
 

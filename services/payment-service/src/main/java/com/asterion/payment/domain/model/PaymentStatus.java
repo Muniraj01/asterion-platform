@@ -7,5 +7,6 @@ public enum PaymentStatus {
     SUCCEEDED,
     FAILED,
     RISK_REJECTED,
-    RISK_REVIEW
+    RISK_REVIEW,
+    RISK_APPROVED
 }

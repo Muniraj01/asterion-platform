@@ -1,5 +1,6 @@
 package com.asterion.payment.infrastructure.persistence;
 
+import com.asterion.payment.domain.model.ManualReviewDecision;
 import com.asterion.payment.domain.model.Payment;
 import com.asterion.payment.domain.model.PaymentStatus;
 import com.asterion.payment.domain.model.RiskDecision;
@@ -66,6 +67,13 @@ public class PaymentJpaEntity {
     @Column(name = "risk_assessed_at")
     private Instant riskAssessedAt;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "manual_review_decision", length = 16)
+    private ManualReviewDecision manualReviewDecision;
+
+    @Column(name = "manual_reviewed_at")
+    private Instant manualReviewedAt;
+
     protected PaymentJpaEntity() {
     }
 
@@ -87,6 +95,8 @@ public class PaymentJpaEntity {
         entity.riskDecision = payment.riskDecision();
         entity.riskReasonCode = payment.riskReasonCode();
         entity.riskAssessedAt = payment.riskAssessedAt();
+        entity.manualReviewDecision = payment.manualReviewDecision();
+        entity.manualReviewedAt = payment.manualReviewedAt();
 
         return entity;
     }
@@ -100,6 +110,8 @@ public class PaymentJpaEntity {
         this.riskDecision = payment.riskDecision();
         this.riskReasonCode = payment.riskReasonCode();
         this.riskAssessedAt = payment.riskAssessedAt();
+        this.manualReviewDecision = payment.manualReviewDecision();
+        this.manualReviewedAt = payment.manualReviewedAt();
     }
 
     public Payment toDomain() {
@@ -118,7 +130,9 @@ public class PaymentJpaEntity {
                 processingLeaseUntil,
                 riskDecision,
                 riskReasonCode,
-                riskAssessedAt
+                riskAssessedAt,
+                manualReviewDecision,
+                manualReviewedAt
         );
     }
 

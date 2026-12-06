@@ -46,6 +46,13 @@ spring:
               metadata:
                 response-timeout: 2000
 
+            - id: payment-admin-service
+              uri: ${ASTERION_PAYMENT_SERVICE_URL:http://localhost:8084}
+              predicates:
+                - Path=/api/v1/admin/payments/**
+              metadata:
+                response-timeout: 2000
+
             - id: auth-admin-service
               uri: ${ASTERION_AUTH_SERVICE_URL:http://localhost:8081}
               predicates:

@@ -1,15 +1,18 @@
-
 package com.asterion.payment.config;
 
 import com.asterion.payment.application.port.in.InitiatePaymentUseCase;
 import com.asterion.payment.application.port.in.ProcessPaymentUseCase;
-import com.asterion.payment.application.port.out.PaymentOutcomeEventPublisher;
+import com.asterion.payment.application.port.out.ManualReviewRepository;
 import com.asterion.payment.application.port.out.PaymentOutboxRepository;
+import com.asterion.payment.application.port.out.PaymentOutcomeEventPublisher;
 import com.asterion.payment.application.port.out.PaymentProcessorPort;
 import com.asterion.payment.application.port.out.PaymentRepository;
+import com.asterion.payment.application.port.out.RiskAssessmentPort;
 import com.asterion.payment.application.service.InitiatePaymentService;
+import com.asterion.payment.application.service.ManualReviewService;
 import com.asterion.payment.application.service.PaymentOutboxPublisher;
 import com.asterion.payment.application.service.ProcessPaymentService;
+import com.asterion.payment.infrastructure.risk.RuleBasedRiskAssessmentAdapter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,12 +21,9 @@ import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.kafka.listener.ContainerProperties;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
-import com.asterion.payment.application.port.out.RiskAssessmentPort;
-import com.asterion.payment.infrastructure.risk.RuleBasedRiskAssessmentAdapter;
-
-import java.math.BigDecimal;
 
 @Configuration
 @EnableScheduling
@@ -65,6 +65,12 @@ public class PaymentApplicationConfiguration {
             PaymentRepository paymentRepository,
             ProcessPaymentUseCase processPaymentUseCase) {
         return new InitiatePaymentService(paymentRepository, processPaymentUseCase);
+    }
+
+    @Bean
+    ManualReviewService manualReviewService(
+            ManualReviewRepository manualReviewRepository, Clock paymentClock) {
+        return new ManualReviewService(manualReviewRepository, paymentClock);
     }
 
     @Bean

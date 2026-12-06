@@ -1,6 +1,8 @@
-
 package com.asterion.payment.infrastructure.persistence;
 
+import com.asterion.payment.domain.model.PaymentStatus;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
@@ -18,6 +20,8 @@ public interface SpringDataPaymentJpaRepository
     Optional<PaymentJpaEntity> findByOrderId(UUID orderId);
 
     Optional<PaymentJpaEntity> findBySourceEventId(UUID sourceEventId);
+
+    Page<PaymentJpaEntity> findByStatus(PaymentStatus status, Pageable pageable);
 
     @Modifying
     @Query(value = """
@@ -68,6 +72,7 @@ public interface SpringDataPaymentJpaRepository
           AND attempt_count < :maxAttempts
           AND (
                 status = 'INITIATED'
+                OR status = 'RISK_APPROVED'
                 OR (
                     status = 'RETRYABLE'
                     AND next_attempt_at <= :now
@@ -90,6 +95,7 @@ public interface SpringDataPaymentJpaRepository
         WHERE attempt_count < :maxAttempts
           AND (
                 status = 'INITIATED'
+                OR status = 'RISK_APPROVED'
                 OR (
                     status = 'RETRYABLE'
                     AND next_attempt_at <= :now
@@ -119,4 +125,73 @@ public interface SpringDataPaymentJpaRepository
     List<PaymentJpaEntity> findExpiredProcessingBeyondMaxAttempts(
             @Param("now") Instant now,
             @Param("maxAttempts") int maxAttempts);
+
+    /**
+     * Conditional transition: only the first reviewer to reach a payment that
+     * is still awaiting review gets 1 back. Concurrent reviewers block on the
+     * row lock, re-check the WHERE clause and get 0.
+     */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+        UPDATE payments
+        SET status = 'RISK_APPROVED',
+            manual_review_decision = 'APPROVE',
+            manual_reviewed_at = :reviewedAt,
+            attempt_count = 0,
+            next_attempt_at = NULL,
+            processing_lease_until = NULL,
+            updated_at = :reviewedAt
+        WHERE payment_id = :paymentId
+          AND status = 'RISK_REVIEW'
+          AND risk_decision = 'REVIEW'
+          AND manual_review_decision IS NULL
+        """, nativeQuery = true)
+    int markManuallyApproved(
+            @Param("paymentId") UUID paymentId,
+            @Param("reviewedAt") Instant reviewedAt);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query(value = """
+        UPDATE payments
+        SET status = 'RISK_REJECTED',
+            manual_review_decision = 'REJECT',
+            manual_reviewed_at = :reviewedAt,
+            next_attempt_at = NULL,
+            processing_lease_until = NULL,
+            updated_at = :reviewedAt
+        WHERE payment_id = :paymentId
+          AND status = 'RISK_REVIEW'
+          AND risk_decision = 'REVIEW'
+          AND manual_review_decision IS NULL
+        """, nativeQuery = true)
+    int markManuallyRejected(
+            @Param("paymentId") UUID paymentId,
+            @Param("reviewedAt") Instant reviewedAt);
+
+    @Modifying
+    @Query(value = """
+        INSERT INTO payment_manual_reviews (
+            review_id,
+            payment_id,
+            reviewer_id,
+            decision,
+            rationale,
+            reviewed_at
+        )
+        VALUES (
+            :reviewId,
+            :paymentId,
+            :reviewerId,
+            :decision,
+            :rationale,
+            :reviewedAt
+        )
+        """, nativeQuery = true)
+    int insertManualReviewAudit(
+            @Param("reviewId") UUID reviewId,
+            @Param("paymentId") UUID paymentId,
+            @Param("reviewerId") UUID reviewerId,
+            @Param("decision") String decision,
+            @Param("rationale") String rationale,
+            @Param("reviewedAt") Instant reviewedAt);
 }
